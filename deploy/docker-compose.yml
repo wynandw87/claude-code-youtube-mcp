@@ -1,0 +1,44 @@
+# Run from the repo root:
+#   docker compose -f deploy/docker-compose.yml --env-file deploy/.env up -d --build
+#
+# Attaches to traefik-public, the network your existing Traefik already watches. Nothing in
+# Traefik's own configuration changes - all routing is declared with labels here.
+
+name: youtube-mcp
+
+services:
+  youtube-mcp:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile.youtube-mcp
+    container_name: youtube-mcp
+    restart: unless-stopped
+    environment:
+      YOUTUBE_API_KEY: ${YOUTUBE_API_KEY:?set YOUTUBE_API_KEY in deploy/.env}
+      YOUTUBE_DEFAULT_REGION: ${YOUTUBE_DEFAULT_REGION:-AU}
+      YOUTUBE_TIMEOUT: ${YOUTUBE_TIMEOUT:-30000}
+      # Same value as the Traefik rule below - no stripprefix, so supergateway answers on it directly.
+      MCP_PATH: ${MCP_PATH:-/yt-mcp}
+    networks: [traefik]
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-traefik-public}
+
+      traefik.http.routers.ytmcp.rule: "Host(`${MCP_HOST}`) && PathPrefix(`${MCP_PATH:-/yt-mcp}`)"
+      traefik.http.routers.ytmcp.entrypoints: "${TRAEFIK_ENTRYPOINT:-websecure}"
+      # No certresolver: MCP_HOST is an existing site whose certificate Traefik already manages.
+      traefik.http.routers.ytmcp.tls: "true"
+      # High enough to beat a catch-all router already serving this host. It only ever matches
+      # this one path prefix, so the rest of the site is untouched.
+      traefik.http.routers.ytmcp.priority: "1000"
+      traefik.http.routers.ytmcp.middlewares: "ytmcp-ip@docker"
+      traefik.http.services.ytmcp.loadbalancer.server.port: "8000"
+
+      # Anthropic's published connector egress range - the only thing gating this endpoint.
+      # Drop it only if you also want to reach the server from Claude Code on your own machine.
+      traefik.http.middlewares.ytmcp-ip.ipallowlist.sourcerange: "160.79.104.0/21"
+
+networks:
+  traefik:
+    external: true
+    name: ${TRAEFIK_NETWORK:-traefik-public}

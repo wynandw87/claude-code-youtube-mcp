@@ -1,0 +1,39 @@
+# Build context is the repo root. supergateway wraps the stdio server and exposes Streamable HTTP.
+FROM node:22-alpine
+
+WORKDIR /app
+
+# Full install on purpose: package.json's `prepare` script runs `tsc`, so devDependencies
+# (typescript, @types/node) must be present for the build to succeed.
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+
+COPY tsconfig.json ./
+COPY src ./src
+RUN npm run build
+
+# Baked in rather than npx'd at runtime, so a container restart never depends on the registry.
+# Pinned: @latest would let an upstream release change the transport under a rebuild.
+RUN npm install -g supergateway@3.4.3
+
+USER node
+
+ENV YOUTUBE_DEFAULT_REGION=AU \
+    YOUTUBE_TIMEOUT=30000 \
+    MCP_PATH=/mcp \
+    PORT=8000
+
+EXPOSE 8000
+
+# MCP_PATH must match the Traefik route exactly - there is no stripprefix in the chain, so
+# supergateway has to answer on the same path the client requests.
+#
+# --stateful keeps one MCP child process per session. Stateless mode's per-request child
+# behaviour is undocumented and would pay a cold node boot on every tool call.
+CMD ["sh", "-c", "supergateway \
+  --stdio 'node dist/index.js' \
+  --outputTransport streamableHttp \
+  --streamableHttpPath ${MCP_PATH} \
+  --stateful \
+  --sessionTimeout 300000 \
+  --port ${PORT}"]

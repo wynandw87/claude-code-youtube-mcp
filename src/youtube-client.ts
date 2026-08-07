@@ -4,10 +4,12 @@ import { formatDuration, formatNumber } from './utils.js';
 export class YouTubeClient {
   private apiKey: string;
   private timeout: number;
+  readonly defaultRegionCode: string;
 
   constructor(config: Config) {
     this.apiKey = config.apiKey;
     this.timeout = config.timeout;
+    this.defaultRegionCode = config.defaultRegionCode;
   }
 
   private async request(endpoint: string, params: Record<string, string>): Promise<any> {
@@ -239,11 +241,11 @@ export class YouTubeClient {
     }));
   }
 
-  async getTrendingVideos(regionCode: string = 'US', categoryId?: string, maxResults: number = 10): Promise<any[]> {
+  async getTrendingVideos(regionCode?: string, categoryId?: string, maxResults: number = 10): Promise<any[]> {
     const params: Record<string, string> = {
       part: 'snippet,statistics,contentDetails',
       chart: 'mostPopular',
-      regionCode,
+      regionCode: regionCode || this.defaultRegionCode,
       maxResults: String(Math.min(maxResults, 50))
     };
 

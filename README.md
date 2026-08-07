@@ -1,6 +1,8 @@
 # YouTube MCP Server
 
-MCP server that brings YouTube to Claude Code — video transcripts, search, metadata, channel info, playlists, comments, trending videos, engagement analytics, chapter extraction, SponsorBlock integration, and most-replayed heatmaps. Uses the YouTube Data API v3, youtube-transcript, and SponsorBlock.
+MCP server that brings YouTube to Claude Code — video transcripts, search, metadata, channel info, playlists, comments, trending videos, engagement analytics, chapter extraction, SponsorBlock integration, and most-replayed heatmaps. Uses the YouTube Data API v3 and SponsorBlock, plus direct caption fetching for transcripts.
+
+Also deployable as a remote HTTP server for claude.ai in the browser — see [deploy/README.md](deploy/README.md).
 
 ## Quick Start
 
@@ -26,7 +28,7 @@ MCP server that brings YouTube to Claude Code — video transcripts, search, met
 #### 3.1 Clone the repository
 
 ```text
-git clone https://github.com/wynandw87/claude-code-youtube-mcp.git
+git clone https://github.com/growlyze/claude-code-youtube-mcp.git
 cd claude-code-youtube-mcp
 ```
 
@@ -291,15 +293,20 @@ Calculate engagement metrics for a YouTube video.
 
 ## How It Works
 
-This MCP server connects to Claude Code via stdio transport and provides 15 tools:
+This MCP server connects to Claude Code via stdio transport and provides 15 tools. To run it
+remotely for claude.ai in the browser instead, see [deploy/README.md](deploy/README.md).
+
+The four tools marked *scraped* below fetch youtube.com directly rather than going through the
+API. They need no key and no quota, but YouTube serves CAPTCHAs to datacenter IPs — worth knowing
+if you host this on a VPS.
 
 | Tool | Data Source | Needs API Key? |
 |------|------------|----------------|
 | `parse_youtube_url` | Local parsing | No |
-| `get_transcript` | youtube-transcript library | No |
-| `search_transcript` | youtube-transcript library | No |
-| `get_clean_transcript` | youtube-transcript + SponsorBlock API | No |
-| `get_most_replayed` | YouTube page (Innertube) | No |
+| `get_transcript` | YouTube captions (InnerTube, *scraped*) | No |
+| `search_transcript` | YouTube captions (InnerTube, *scraped*) | No |
+| `get_clean_transcript` | YouTube captions (*scraped*) + SponsorBlock API | No |
+| `get_most_replayed` | YouTube watch page heatmap (*scraped*) | No |
 | `extract_chapters` | YouTube Data API v3 | Yes |
 | `search_videos` | YouTube Data API v3 | Yes |
 | `get_video_metadata` | YouTube Data API v3 | Yes |

@@ -7,7 +7,7 @@ import {
   ListToolsRequestSchema
 } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { loadConfig } from './config.js';
+import { loadConfig, normalizeRegionCode } from './config.js';
 import { createYouTubeClient } from './youtube-client.js';
 import {
   fetchTranscript,
@@ -260,7 +260,7 @@ async function main() {
               properties: {
                 region_code: {
                   type: 'string',
-                  description: 'ISO 3166-1 alpha-2 country code (default: "US")'
+                  description: `Country to get trending videos for. Accepts an ISO 3166-1 alpha-2 code ("AU", "US", "GB", "IN") or a common name ("Australia", "USA"). Omit to use the server default, currently "${config.defaultRegionCode}". Pass this whenever the user names a country.`
                 },
                 category_id: {
                   type: 'string',
@@ -678,19 +678,20 @@ async function main() {
 
           case 'get_trending_videos': {
             const schema = z.object({
-              region_code: z.string().length(2).optional(),
+              region_code: z.string().min(2).transform(normalizeRegionCode).optional(),
               category_id: z.string().optional(),
               max_results: z.number().min(1).max(50).optional()
             });
             const input = schema.parse(args);
+            const regionCode = input.region_code || config.defaultRegionCode;
             const videos = await client.getTrendingVideos(
-              input.region_code,
+              regionCode,
               input.category_id,
               input.max_results
             );
 
             return {
-              content: [{ type: 'text', text: JSON.stringify({ regionCode: input.region_code || 'US', videoCount: videos.length, videos }, null, 2) }]
+              content: [{ type: 'text', text: JSON.stringify({ regionCode, videoCount: videos.length, videos }, null, 2) }]
             };
           }
 

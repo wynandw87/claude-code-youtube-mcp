@@ -1,0 +1,20 @@
+# Keep secrets and bulk out of the build context entirely. Nothing here is COPYed, but the whole
+# context is uploaded to the Docker daemon and lands in the build cache, so exclude it at source.
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+**/!.env.example
+
+.git
+.gitignore
+node_modules
+**/node_modules
+dist
+*.log
+.impeccable
+**/.impeccable
+.claude
+docs
+CLAUDE.md

@@ -1,8 +1,14 @@
 node_modules/
 dist/
-.env
 *.log
 .DS_Store
 .claude
 docs
 CLAUDE.md
+.impeccable/
+
+# Secrets. This repo is public - the YouTube API key and connector password live ONLY in
+# deploy/.env on the server, never in git. `.env.example` is the tracked template.
+.env
+.env.*
+!.env.example
