@@ -195,3 +195,41 @@ export function formatNumber(num: number): string {
   if (num >= 1_000) return `${(num / 1_000).toFixed(1)}K`;
   return String(num);
 }
+
+export function formatMs(ms: number): string {
+  return formatSeconds(Math.floor(ms / 1000));
+}
+
+export function formatSeconds(totalSeconds: number): string {
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = Math.floor(totalSeconds % 60);
+
+  if (hours > 0) {
+    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+  }
+  return `${minutes}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function decodeEntities(text: string): string {
+  return text
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)))
+    .replace(/&amp;/g, '&');
+}
+
+// Largest first. fhd/qhd/uhd were added to the Data API in September 2026.
+const THUMBNAIL_PREFERENCE = ['uhd', 'qhd', 'fhd', 'maxres', 'standard', 'high', 'medium', 'default'];
+
+export function bestThumbnail(thumbnails: Record<string, { url: string }> | undefined): string | undefined {
+  if (!thumbnails) return undefined;
+  for (const key of THUMBNAIL_PREFERENCE) {
+    if (thumbnails[key]?.url) return thumbnails[key].url;
+  }
+  return undefined;
+}

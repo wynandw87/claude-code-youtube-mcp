@@ -1,4 +1,8 @@
 import { SPONSORBLOCK_API_BASE } from './config.js';
+import { decodeEntities, formatMs } from './utils.js';
+
+const REQUEST_TIMEOUT_MS = parseInt(process.env.YOUTUBE_TIMEOUT || '', 10) || 30000;
+const timeout = () => AbortSignal.timeout(REQUEST_TIMEOUT_MS);
 
 const USER_AGENT = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36,gzip(gfe)';
 const INNERTUBE_URL = 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
@@ -37,7 +41,8 @@ async function fetchViaInnerTube(videoId: string, lang: string): Promise<Transcr
     const response = await fetch(INNERTUBE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'User-Agent': ANDROID_USER_AGENT },
-      body: JSON.stringify({ context: INNERTUBE_CONTEXT, videoId })
+      body: JSON.stringify({ context: INNERTUBE_CONTEXT, videoId }),
+      signal: timeout()
     });
 
     if (!response.ok) return null;
@@ -54,7 +59,8 @@ async function fetchViaInnerTube(videoId: string, lang: string): Promise<Transcr
 
 async function fetchViaWebPage(videoId: string, lang: string): Promise<TranscriptSegment[]> {
   const response = await fetch(`https://www.youtube.com/watch?v=${videoId}`, {
-    headers: { 'Accept-Language': lang, 'User-Agent': USER_AGENT }
+    headers: { 'Accept-Language': lang, 'User-Agent': USER_AGENT },
+    signal: timeout()
   });
 
   const html = await response.text();
@@ -108,7 +114,8 @@ async function fetchFromTracks(
   }
 
   const response = await fetch(track.baseUrl, {
-    headers: { 'Accept-Language': lang, 'User-Agent': USER_AGENT }
+    headers: { 'Accept-Language': lang, 'User-Agent': USER_AGENT },
+    signal: timeout()
   });
 
   if (!response.ok) {
@@ -157,17 +164,6 @@ function parseTranscriptXml(xml: string): TranscriptSegment[] {
   return segments;
 }
 
-function decodeEntities(text: string): string {
-  return text
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&apos;/g, "'")
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCodePoint(parseInt(dec, 10)));
-}
 
 export function searchTranscript(
   segments: TranscriptSegment[],
@@ -208,7 +204,12 @@ export async function fetchSponsorBlockSegments(
 
   const url = `${SPONSORBLOCK_API_BASE}/skipSegments?videoID=${videoId}&categories=${encodeURIComponent(categories)}`;
 
-  const response = await fetch(url);
+  let response: Response;
+  try {
+    response = await fetch(url, { signal: timeout() });
+  } catch {
+    return []; // Network error or timeout — SponsorBlock is optional
+  }
   if (response.status === 404) {
     return []; // No segments found
   }
@@ -261,8 +262,9 @@ export async function fetchMostReplayed(videoId: string): Promise<{
   try {
     const response = await fetch(url, {
       headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
-      }
+        'User-Agent': USER_AGENT
+      },
+      signal: timeout()
     });
 
     if (!response.ok) return null;
@@ -337,14 +339,3 @@ export async function fetchMostReplayed(videoId: string): Promise<{
   }
 }
 
-function formatMs(ms: number): string {
-  const totalSeconds = Math.floor(ms / 1000);
-  const hours = Math.floor(totalSeconds / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
-  }
-  return `${minutes}:${String(seconds).padStart(2, '0')}`;
-}

@@ -1,6 +1,6 @@
 # YouTube MCP Server
 
-MCP server that brings YouTube to Claude Code — video transcripts, search, metadata, channel info, playlists, comments, trending videos, engagement analytics, chapter extraction, SponsorBlock integration, and most-replayed heatmaps. Uses the YouTube Data API v3, youtube-transcript, and SponsorBlock.
+MCP server that brings YouTube to Claude Code — video transcripts, search, metadata, channel info, playlists, comments, trending videos, engagement analytics, chapter extraction, SponsorBlock integration, and most-replayed heatmaps. Uses the YouTube Data API v3, YouTube's caption tracks, and SponsorBlock.
 
 ## Quick Start
 
@@ -18,7 +18,7 @@ MCP server that brings YouTube to Claude Code — video transcripts, search, met
 
 ### Step 2: Install Prerequisites
 
-- **Node.js 18+** - [Download here](https://nodejs.org/)
+- **Node.js 20+** - [Download here](https://nodejs.org/)
 - **Claude Code CLI** - [Installation guide](https://docs.anthropic.com/claude-code)
 
 ### Step 3: Install the MCP Server
@@ -100,9 +100,9 @@ You should see `youtube` listed with a Connected status.
 - **Extract Chapters** (`extract_chapters`) - Parse chapter timestamps from video descriptions
 
 ### Search & Discovery
-- **Search Videos** (`search_videos`) - Full YouTube search with filters for date, duration, type, and sort order
+- **Search Videos** (`search_videos`) - Full YouTube search with filters for date, duration, type, and sort order, plus optional view/like counts
 - **Search Within Channel** (`search_within_channel`) - Search for videos from a specific creator
-- **Get Trending Videos** (`get_trending_videos`) - Currently trending videos by region and category
+- **Get Trending Videos** (`get_trending_videos`) - YouTube's "most popular" chart by region and category
 - **Get Channel Videos** (`get_channel_videos`) - Recent uploads from a channel, sorted by date or views
 
 ### Video & Channel Info
@@ -111,6 +111,7 @@ You should see `youtube` listed with a Connected status.
 - **Playlist Items** (`get_playlist_items`) - All videos in a playlist with positions and metadata
 
 ### Analytics & Engagement
+- **Video Stats** (`get_video_stats`) - Views, likes, comments, and engagement for up to 50 videos in one cheap call
 - **Calculate Engagement** (`calculate_engagement`) - Like rate, comment rate, and engagement rate from public stats
 - **Most Replayed** (`get_most_replayed`) - Heatmap data showing which parts viewers rewatch most
 - **Video Comments** (`get_video_comments`) - Top comments with like counts and reply counts
@@ -134,6 +135,7 @@ Once installed, use trigger phrases to invoke YouTube tools:
 | `youtube comments` | Video Comments | "get youtube comments for this video" |
 | `youtube trending` | Trending Videos | "what's trending on youtube in the US?" |
 | `youtube chapters` | Extract Chapters | "extract chapters from this youtube video" |
+| `youtube stats` | Video Stats | "compare the views on these 5 youtube videos" |
 | `youtube engagement` | Calculate Engagement | "calculate youtube engagement for this video" |
 | `youtube most replayed` | Most Replayed | "show the most replayed parts of this youtube video" |
 | `youtube clean transcript` | Clean Transcript | "get a clean youtube transcript without sponsors" |
@@ -212,9 +214,10 @@ Search YouTube with full filter support.
 - `query` (string, required) - Search query
 - `max_results` (number, optional) - Number of results, 1-50 (default: `10`)
 - `order` (string, optional) - `"relevance"`, `"date"`, `"viewCount"`, `"rating"` (default: `"relevance"`)
-- `duration` (string, optional) - `"short"` (<4min), `"medium"` (4-20min), `"long"` (>20min)
+- `duration` (string, optional) - `"short"` (<4min), `"medium"` (4-20min), `"long"` (>20min). Only with `type: "video"`
 - `upload_date` (string, optional) - `"hour"`, `"day"`, `"week"`, `"month"`, `"year"`
 - `type` (string, optional) - `"video"`, `"channel"`, `"playlist"` (default: `"video"`)
+- `include_stats` (boolean, optional) - Add view/like/comment counts and duration to each video result (default: `false`)
 
 ### get_video_metadata
 
@@ -223,7 +226,16 @@ Get detailed metadata for a YouTube video.
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
 
-**Returns:** Title, description, channel, duration, view/like/comment counts, tags, category, thumbnails, live status, and more.
+**Returns:** Title, description, channel, duration, view/like/comment counts, tags, category, thumbnails (highest resolution available), live status, AI/synthetic-media disclosure, and more.
+
+### get_video_stats
+
+Get statistics for many videos at once using `videos:batchGetStats`.
+
+**Parameters:**
+- `urls` (string[], required) - 1-50 YouTube video URLs or video IDs
+
+**Returns:** For each public video: view/like/comment counts, duration, publish date, and engagement rate. Private, deleted, or invalid videos are listed under `notFound`.
 
 ### get_channel_info
 
@@ -232,7 +244,7 @@ Get YouTube channel information.
 **Parameters:**
 - `url` (string, required) - YouTube channel URL, @handle, or channel ID
 
-**Returns:** Title, description, subscriber/video/view counts, country, custom URL, and thumbnail.
+**Returns:** Title, description, subscriber/video/view counts, country, custom URL, and thumbnail. If the channel hides its subscriber count, `subscriberCount` is `null` and `subscriberCountHidden` is `true`.
 
 ### get_playlist_items
 
@@ -250,14 +262,17 @@ Get recent videos from a YouTube channel.
 - `url` (string, required) - YouTube channel URL, @handle, or channel ID
 - `max_results` (number, optional) - Number of videos, 1-50 (default: `25`)
 - `order` (string, optional) - `"date"`, `"viewCount"` (default: `"date"`)
+- `include_stats` (boolean, optional) - Add view/like/comment counts and duration to each video (default: `false`)
 
 ### get_trending_videos
 
-Get currently trending/popular YouTube videos.
+Get YouTube's "most popular" chart (`chart=mostPopular`).
+
+> **Note:** YouTube retired its general Trending page in July 2025. Since then this chart is built from the Trending Music, Movies, and Gaming charts, so results lean toward those categories.
 
 **Parameters:**
 - `region_code` (string, optional) - ISO 3166-1 alpha-2 country code (default: `"US"`)
-- `category_id` (string, optional) - YouTube category ID (e.g., `"10"` for Music, `"20"` for Gaming, `"28"` for Science & Tech)
+- `category_id` (string, optional) - YouTube category ID (e.g., `"10"` for Music, `"20"` for Gaming, `"1"` for Film & Animation)
 - `max_results` (number, optional) - Number of results, 1-50 (default: `10`)
 
 ### search_within_channel
@@ -268,10 +283,11 @@ Search for videos within a specific YouTube channel.
 - `url` (string, required) - YouTube channel URL, @handle, or channel ID
 - `query` (string, required) - Search query
 - `max_results` (number, optional) - Number of results, 1-50 (default: `10`)
+- `include_stats` (boolean, optional) - Add view/like/comment counts and duration to each video (default: `false`)
 
 ### get_video_comments
 
-Fetch top-level comments from a YouTube video.
+Fetch top-level comments from a YouTube video. Comments with an attached image or GIF include `imageUrl`.
 
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
@@ -291,18 +307,19 @@ Calculate engagement metrics for a YouTube video.
 
 ## How It Works
 
-This MCP server connects to Claude Code via stdio transport and provides 15 tools:
+This MCP server connects to Claude Code via stdio transport and provides 16 tools:
 
 | Tool | Data Source | Needs API Key? |
 |------|------------|----------------|
 | `parse_youtube_url` | Local parsing | No |
-| `get_transcript` | youtube-transcript library | No |
-| `search_transcript` | youtube-transcript library | No |
-| `get_clean_transcript` | youtube-transcript + SponsorBlock API | No |
+| `get_transcript` | YouTube caption tracks (InnerTube) | No |
+| `search_transcript` | YouTube caption tracks (InnerTube) | No |
+| `get_clean_transcript` | YouTube caption tracks + SponsorBlock API | No |
 | `get_most_replayed` | YouTube page (Innertube) | No |
 | `extract_chapters` | YouTube Data API v3 | Yes |
 | `search_videos` | YouTube Data API v3 | Yes |
 | `get_video_metadata` | YouTube Data API v3 | Yes |
+| `get_video_stats` | YouTube Data API v3 (`videos:batchGetStats`) | Yes |
 | `get_channel_info` | YouTube Data API v3 | Yes |
 | `get_playlist_items` | YouTube Data API v3 | Yes |
 | `get_channel_videos` | YouTube Data API v3 | Yes |
@@ -311,7 +328,7 @@ This MCP server connects to Claude Code via stdio transport and provides 15 tool
 | `get_video_comments` | YouTube Data API v3 | Yes |
 | `calculate_engagement` | YouTube Data API v3 | Yes |
 
-> **Note:** 5 tools work without an API key (transcripts, SponsorBlock, heatmaps, URL parsing). The remaining 10 require a YouTube Data API v3 key.
+> **Note:** 5 tools work without an API key (transcripts, SponsorBlock, heatmaps, URL parsing). The remaining 11 require a YouTube Data API v3 key.
 
 ---
 
@@ -326,11 +343,16 @@ This MCP server connects to Claude Code via stdio transport and provides 15 tool
 
 ### YouTube API Quota
 
-The YouTube Data API v3 has a daily quota of **10,000 units**. Each tool uses a different amount:
+Each API project gets a daily quota of **10,000 units**, reset at midnight Pacific time. Since June 2026 the quota is split into separate buckets, so running out in one doesn't block the others:
+
+- **search** (`search_videos`, `search_within_channel`, and `get_channel_videos` with `order: "viewCount"`)
+- **videos:batchGetStats** (`get_video_stats` and every `include_stats: true`): its own 10,000 calls/day
+- **everything else**
 
 | Operation | Cost per call |
 |-----------|--------------|
 | `search` (search_videos, search_within_channel) | 100 units |
+| `videos:batchGetStats` (get_video_stats, include_stats) | 1 unit (separate bucket) |
 | `videos.list` (get_video_metadata, get_trending, calculate_engagement) | 1 unit |
 | `channels.list` (get_channel_info, get_channel_videos) | 1 unit |
 | `playlists.list` (get_playlist_items) | 1 unit |
