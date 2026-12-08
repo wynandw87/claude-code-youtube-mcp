@@ -1,24 +1,36 @@
 export interface Config {
-  apiKey: string;
+  /** YouTube Data API key. Optional: transcript, SponsorBlock and heatmap tools work without it. */
+  apiKey?: string;
   timeout: number;
 }
 
-export function loadConfig(): Config {
-  const apiKey = process.env.YOUTUBE_API_KEY;
-  if (!apiKey) {
+const DEFAULT_TIMEOUT_MS = 30000;
+const MIN_TIMEOUT_MS = 1000;
+
+/** Parses YOUTUBE_TIMEOUT (milliseconds). Throws on anything that isn't a whole number >= 1000. */
+export function parseTimeout(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_TIMEOUT_MS;
+
+  const value = raw.trim();
+  if (!/^\d+$/.test(value) || Number(value) < MIN_TIMEOUT_MS) {
     throw new Error(
-      'YouTube API key not configured. Please set the YOUTUBE_API_KEY environment variable.'
+      `YOUTUBE_TIMEOUT must be a whole number of milliseconds >= ${MIN_TIMEOUT_MS} (got "${raw}").`
     );
   }
+  return Number(value);
+}
 
-  const timeoutStr = process.env.YOUTUBE_TIMEOUT;
-  const timeout = timeoutStr ? parseInt(timeoutStr, 10) : 30000;
+let cachedTimeout: number | undefined;
 
-  if (timeout <= 0) {
-    throw new Error('YOUTUBE_TIMEOUT must be a positive number');
-  }
+/** Request timeout shared by every outgoing fetch. */
+export function getTimeoutMs(): number {
+  cachedTimeout ??= parseTimeout(process.env.YOUTUBE_TIMEOUT);
+  return cachedTimeout;
+}
 
-  return { apiKey, timeout };
+export function loadConfig(): Config {
+  const apiKey = process.env.YOUTUBE_API_KEY?.trim() || undefined;
+  return { apiKey, timeout: getTimeoutMs() };
 }
 
 export const YOUTUBE_API_BASE = 'https://www.googleapis.com/youtube/v3';

@@ -1,6 +1,6 @@
 {
   "name": "youtube-mcp-server",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "YouTube MCP server providing video transcripts, search, metadata, channel info, playlists, comments, engagement analysis, and more",
   "main": "dist/index.js",
   "bin": {

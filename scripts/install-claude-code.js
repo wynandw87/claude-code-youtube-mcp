@@ -1,28 +1,30 @@
 #!/usr/bin/env node
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const distPath = resolve(__dirname, '..', 'dist', 'index.js');
+const apiKey = process.env.YOUTUBE_API_KEY?.trim();
 
-const apiKey = process.env.YOUTUBE_API_KEY;
-
-if (!apiKey) {
-  console.error('Error: YOUTUBE_API_KEY environment variable is not set.');
-  console.error('Please set it before running this script:');
-  console.error('  export YOUTUBE_API_KEY=your_api_key_here');
-  process.exit(1);
+// Arguments are passed as an array (no shell), so spaces or special characters
+// in the install path or API key can't split arguments or run commands.
+const args = ['mcp', 'add', '-s', 'user', 'youtube'];
+if (apiKey) {
+  args.push('-e', `YOUTUBE_API_KEY=${apiKey}`);
+} else {
+  console.warn('YOUTUBE_API_KEY is not set: registering without it.');
+  console.warn('Only transcript, SponsorBlock, heatmap, and URL parsing tools will work until you add a key.');
 }
+args.push('--', 'node', distPath);
 
 try {
-  const cmd = `claude mcp add youtube-mcp -e YOUTUBE_API_KEY=${apiKey} -- node ${distPath}`;
-  console.log('Adding YouTube MCP server to Claude Code...');
-  execSync(cmd, { stdio: 'inherit' });
-  console.log('YouTube MCP server added successfully!');
+  console.log('Adding YouTube MCP server to Claude Code (user scope)...');
+  execFileSync('claude', args, { stdio: 'inherit' });
+  console.log('YouTube MCP server added. Restart Claude Code to load it.');
 } catch (error) {
-  console.error('Failed to add MCP server. You can add it manually:');
-  console.error(`  claude mcp add youtube-mcp -e YOUTUBE_API_KEY=YOUR_KEY -- node ${distPath}`);
+  console.error('Failed to add the MCP server. You can add it manually:');
+  console.error(`  claude mcp add -s user youtube -e YOUTUBE_API_KEY=YOUR_KEY -- node "${distPath}"`);
   process.exit(1);
 }

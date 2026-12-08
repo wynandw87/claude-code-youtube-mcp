@@ -1,22 +1,23 @@
 #!/usr/bin/env node
 
+import { readFileSync } from 'fs';
+import { resolve, dirname } from 'path';
+import { fileURLToPath } from 'url';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const { version } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
+const distPath = resolve(root, 'dist', 'index.js');
+
 console.log(`
-╔══════════════════════════════════════════════════════════════╗
-║                  YouTube MCP Server v1.0.0                   ║
-╠══════════════════════════════════════════════════════════════╣
-║                                                              ║
-║  Setup Instructions:                                         ║
-║                                                              ║
-║  1. Get a YouTube Data API v3 key:                           ║
-║     https://console.cloud.google.com/apis/credentials        ║
-║                                                              ║
-║  2. Set your API key:                                        ║
-║     export YOUTUBE_API_KEY=your_api_key_here                 ║
-║                                                              ║
-║  3. Add to Claude Code:                                      ║
-║     claude mcp add youtube-mcp -- node /path/to/dist/index.js║
-║                                                              ║
-║  Or run: npm run install:claude                              ║
-║                                                              ║
-╚══════════════════════════════════════════════════════════════╝
+YouTube MCP Server v${version}
+
+Setup:
+  1. Get a YouTube Data API v3 key (optional for transcript-only use):
+     https://console.cloud.google.com/apis/credentials
+
+  2. Add to Claude Code:
+     claude mcp add -s user youtube -e YOUTUBE_API_KEY=YOUR_KEY -- node "${distPath}"
+
+  Or, with YOUTUBE_API_KEY exported in your shell:
+     npm run install:claude
 `);

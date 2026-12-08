@@ -5,14 +5,15 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { loadConfig } from './config.js';
-import { createYouTubeClient, YouTubeClient } from './youtube-client.js';
+import { ChannelRef, createYouTubeClient, YouTubeClient } from './youtube-client.js';
 import {
   fetchTranscript,
   searchTranscript,
-  concatenateTranscript,
   fetchSponsorBlockSegments,
   cleanTranscript,
-  fetchMostReplayed
+  fetchMostReplayed,
+  Transcript,
+  TranscriptSegment
 } from './transcript.js';
 import {
   parseYouTubeUrl,
@@ -21,13 +22,13 @@ import {
   formatMs
 } from './utils.js';
 
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 
 // ── Shared helpers ────────────────────────────────────────────────────
 
-
+/** Compact JSON: pretty-printing costs ~30% more tokens for no benefit to the model. */
 function json(data: unknown): CallToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] };
+  return { content: [{ type: 'text', text: JSON.stringify(data) }] };
 }
 
 function text(message: string): CallToolResult {
@@ -36,16 +37,34 @@ function text(message: string): CallToolResult {
 
 function requireVideoId(url: string): string {
   const videoId = extractVideoId(url);
-  if (!videoId) throw new Error('Could not extract video ID from the provided URL.');
+  if (!videoId) {
+    throw new Error('Could not extract a video ID. Pass a YouTube video URL or an 11-character video ID.');
+  }
   return videoId;
 }
 
-async function resolveChannelId(client: YouTubeClient, url: string): Promise<string> {
+function channelRef(url: string): ChannelRef {
   const parsed = parseYouTubeUrl(url);
-  if (parsed.channelId) return parsed.channelId;
-  if (parsed.handle || url.startsWith('@')) return client.resolveChannelId(parsed.handle || url);
-  if (url.startsWith('UC')) return url;
-  throw new Error('Could not extract channel identifier from the provided URL. Use a channel URL, @handle, or channel ID.');
+  if (parsed.type === 'channel') {
+    return {
+      channelId: parsed.channelId,
+      handle: parsed.handle,
+      username: parsed.username,
+      customName: parsed.customName
+    };
+  }
+  // A bare name: try it as a handle, then as a legacy username.
+  const trimmed = url.trim();
+  if (/^[\p{L}\p{N}_.-]{1,100}$/u.test(trimmed)) return { customName: trimmed };
+  throw new Error('Could not extract a channel from the input. Use a channel URL, @handle, or channel ID (UC...).');
+}
+
+function requirePlaylistId(url: string): string {
+  const playlistId = parseYouTubeUrl(url).playlistId;
+  if (playlistId) return playlistId;
+  const trimmed = url.trim();
+  if (/^[A-Za-z0-9_-]{10,}$/.test(trimmed)) return trimmed;
+  throw new Error('Could not extract a playlist ID. Pass a playlist URL (with list=...) or a playlist ID.');
 }
 
 /** Wraps a handler so thrown errors become MCP tool errors instead of protocol errors. */
@@ -59,73 +78,142 @@ function handle<A>(fn: (args: A) => Promise<CallToolResult>) {
   };
 }
 
+// ── Transcript rendering ──────────────────────────────────────────────
+
+const DEFAULT_MAX_CHARS = 40_000;
+
+interface RenderOptions {
+  timestamps?: boolean;
+  start_seconds?: number;
+  end_seconds?: number;
+  offset?: number;
+  max_chars?: number;
+}
+
+/**
+ * Renders a page of transcript text. Segments are filtered to the requested time range,
+ * then taken from `offset` until `max_chars` is reached.
+ */
+function renderTranscript(segments: TranscriptSegment[], options: RenderOptions) {
+  const timestamps = options.timestamps ?? true;
+  const maxChars = options.max_chars ?? DEFAULT_MAX_CHARS;
+  const startMs = (options.start_seconds ?? 0) * 1000;
+  const endMs = options.end_seconds !== undefined ? options.end_seconds * 1000 : Infinity;
+
+  const inRange = segments.filter(s => s.offset >= startMs && s.offset < endMs);
+  const from = Math.min(options.offset ?? 0, inRange.length);
+
+  const parts: string[] = [];
+  let length = 0;
+  let to = from;
+  while (to < inRange.length) {
+    const segment = inRange[to];
+    const part = timestamps ? `[${formatMs(segment.offset)}] ${segment.text}` : segment.text;
+    if (parts.length > 0 && length + part.length + 1 > maxChars) break;
+    parts.push(part);
+    length += part.length + 1;
+    to++;
+  }
+
+  const first = inRange[from];
+  const last = inRange[to - 1];
+  return {
+    totalSegments: inRange.length,
+    returnedSegments: to - from,
+    ...(first && last ? { coveredTime: `${formatMs(first.offset)}–${formatMs(last.offset + last.duration)}` } : {}),
+    ...(to < inRange.length
+      ? { nextOffset: to, note: `Transcript truncated at ${maxChars} characters. Call again with offset=${to} (and the same filters) to continue.` }
+      : {}),
+    transcript: parts.join(timestamps ? '\n' : ' ')
+  };
+}
+
+function languageInfo(transcript: Transcript) {
+  return {
+    language: transcript.language.languageCode,
+    languageName: transcript.language.name,
+    isAutoGenerated: transcript.language.isAutoGenerated,
+    availableLanguages: transcript.availableLanguages.map(
+      t => `${t.languageCode}${t.isAutoGenerated ? ' (auto-generated)' : ''}`
+    )
+  };
+}
+
 // ── Shared schemas ────────────────────────────────────────────────────
 
-const videoUrl = z.string().min(1).describe('YouTube video URL or video ID');
-const channelUrl = z.string().min(1).describe('YouTube channel URL, @handle, or channel ID');
-const lang = z.string().optional().describe('Language code for captions (default: "en")');
-const includeStats = z.boolean().optional().describe(
-  'Add view/like/comment counts and duration to each video (one extra API call from a separate, cheap quota). Default: false'
+const videoUrl = z.string().min(1).describe('YouTube video URL or 11-character video ID');
+const channelUrl = z.string().min(1).describe('YouTube channel URL, @handle, or channel ID (UC...)');
+const lang = z.string().optional().describe(
+  'Caption language code, e.g. "en", "de", "pt-BR". "de" also matches "de-DE". Default: English if available, otherwise the video\'s main caption track. The response lists the available languages.'
 );
+const transcriptOptions = {
+  timestamps: z.boolean().optional().describe('Prefix each line with [m:ss] (default: true). false returns one block of flowing text.'),
+  start_seconds: z.number().min(0).optional().describe('Only include captions starting at or after this many seconds'),
+  end_seconds: z.number().positive().optional().describe('Only include captions starting before this many seconds'),
+  offset: z.number().int().min(0).optional().describe('Segment index to continue from: pass nextOffset from the previous response'),
+  max_chars: z.number().int().min(1000).max(200_000).optional().describe(`Maximum characters of transcript text to return (default: ${DEFAULT_MAX_CHARS}, roughly 10k tokens). Longer transcripts return nextOffset.`)
+};
+const includeStats = z.boolean().optional().describe(
+  'Add view/like/comment counts and duration to each video. Costs 1 unit from the separate video-stats quota. Default: false'
+);
+const pageToken = z.string().optional().describe('nextPageToken from a previous response, to get the next page');
 const maxResults = (max: number, def: number) =>
-  z.number().int().min(1).max(max).optional().describe(`Number of results (1-${max}, default: ${def})`);
+  z.number().int().min(1).max(max).optional().describe(`Number of results per page (1-${max}, default: ${def})`);
 
 const readOnly = { readOnlyHint: true, openWorldHint: true } as const;
 
-// ── Server ────────────────────────────────────────────────────────────
+// ── Tools ─────────────────────────────────────────────────────────────
 
 function registerTools(server: McpServer, client: YouTubeClient) {
   server.registerTool('parse_youtube_url', {
-    description: 'Parse any YouTube URL format and extract video ID, channel ID, playlist ID, handle, and timestamp. Supports youtube.com/watch, youtu.be, /shorts/, /embed/, /playlist, /channel/, /@handle, and bare video IDs.',
-    inputSchema: { url: z.string().min(1).describe('Any YouTube URL or video ID') },
+    description: 'Parse a YouTube URL and extract the video ID, channel ID, @handle, legacy username, playlist ID, and timestamp. Supports youtube.com/watch, youtu.be, /shorts/, /live/, /embed/, /v/, /playlist, /channel/, /@handle, /c/, /user/, music.youtube.com, URLs without https://, and bare IDs. No API key needed.',
+    inputSchema: { url: z.string().min(1).describe('Any YouTube URL or ID') },
     annotations: { readOnlyHint: true, openWorldHint: false }
   }, handle(async ({ url }) => json(parseYouTubeUrl(url))));
 
   server.registerTool('get_transcript', {
-    description: 'Fetch the full transcript/captions of a YouTube video with timestamps. Returns both individual segments with timing and the full concatenated text. No API key needed.',
-    inputSchema: { url: videoUrl, lang },
+    description: 'Fetch a YouTube video\'s transcript as "[m:ss] text" lines. Long transcripts are returned in pages: use offset/nextOffset, or start_seconds/end_seconds for a time range. Reports which caption language was used and whether it is auto-generated. No API key needed.',
+    inputSchema: { url: videoUrl, lang, ...transcriptOptions },
     annotations: readOnly
-  }, handle(async ({ url, lang }) => {
+  }, handle(async ({ url, lang, ...options }) => {
     const videoId = requireVideoId(url);
-    const segments = await fetchTranscript(videoId, lang);
-
-    return json({
-      videoId,
-      language: lang || 'en',
-      segmentCount: segments.length,
-      segments: segments.map(s => ({
-        text: s.text,
-        timestamp: formatMs(s.offset),
-        offsetMs: s.offset,
-        durationMs: s.duration
-      })),
-      fullText: concatenateTranscript(segments)
-    });
+    const transcript = await fetchTranscript(videoId, lang);
+    return json({ videoId, ...languageInfo(transcript), ...renderTranscript(transcript.segments, options) });
   }));
 
   server.registerTool('search_transcript', {
-    description: 'Search within a YouTube video\'s transcript for a keyword or phrase. Returns matching segments with timestamps and surrounding context.',
+    description: 'Search a YouTube video\'s transcript for a word or phrase (case-insensitive, matches across line breaks). Returns timestamps with surrounding context; matches are **bolded** and nearby matches are merged. No API key needed.',
     inputSchema: {
       url: videoUrl,
-      query: z.string().min(1).describe('Keyword or phrase to search for in the transcript'),
-      lang
+      query: z.string().min(1).describe('Word or phrase to search for'),
+      lang,
+      max_matches: z.number().int().min(1).max(200).optional().describe('Maximum number of results to return (default: 30)')
     },
     annotations: readOnly
-  }, handle(async ({ url, query, lang }) => {
+  }, handle(async ({ url, query, lang, max_matches }) => {
     const videoId = requireVideoId(url);
-    const segments = await fetchTranscript(videoId, lang);
-    const matches = searchTranscript(segments, query);
-    return json({ videoId, query, matchCount: matches.length, matches });
+    const transcript = await fetchTranscript(videoId, lang);
+    const result = searchTranscript(transcript.segments, query, max_matches);
+    return json({
+      videoId,
+      query,
+      language: transcript.language.languageCode,
+      isAutoGenerated: transcript.language.isAutoGenerated,
+      totalMatches: result.totalMatches,
+      returnedResults: result.matches.length,
+      ...(result.truncated ? { note: 'More results exist; raise max_matches or use a more specific query.' } : {}),
+      matches: result.matches
+    });
   }));
 
   server.registerTool('extract_chapters', {
-    description: 'Extract chapter timestamps from a YouTube video\'s description. Returns structured chapter list with titles and start times.',
+    description: 'Extract chapters from a YouTube video\'s description, using YouTube\'s own rules (list starts at 0:00, at least 3 chapters, increasing times). Costs 1 API quota unit.',
     inputSchema: { url: videoUrl },
     annotations: readOnly
   }, handle(async ({ url }) => {
     const videoId = requireVideoId(url);
     const metadata = await client.getVideoMetadata(videoId);
-    const chapters = extractChaptersFromDescription(metadata.description);
+    const chapters = extractChaptersFromDescription(metadata.description || '');
 
     if (chapters.length === 0) {
       return text(`No chapters found in the description of "${metadata.title}".`);
@@ -135,47 +223,59 @@ function registerTools(server: McpServer, client: YouTubeClient) {
   }));
 
   server.registerTool('get_clean_transcript', {
-    description: 'Fetch a YouTube video transcript with sponsor reads, intros, outros, self-promotion, and filler removed using SponsorBlock data. Ideal for summarization.',
-    inputSchema: { url: videoUrl, lang },
+    description: 'Fetch a YouTube transcript with sponsor reads, intros, outros, self-promotion, and filler removed using SponsorBlock community data. Same paging options as get_transcript. Ideal for summarization. No API key needed.',
+    inputSchema: { url: videoUrl, lang, ...transcriptOptions },
     annotations: readOnly
-  }, handle(async ({ url, lang }) => {
+  }, handle(async ({ url, lang, ...options }) => {
     const videoId = requireVideoId(url);
-    const [segments, sponsorSegments] = await Promise.all([
+    const [transcript, sponsorBlock] = await Promise.all([
       fetchTranscript(videoId, lang),
       fetchSponsorBlockSegments(videoId)
     ]);
 
-    const { cleanSegments, removedCategories } = cleanTranscript(segments, sponsorSegments);
+    const { cleanSegments, removedCategories } = cleanTranscript(transcript.segments, sponsorBlock.segments);
+    const sponsorBlockStatus = {
+      ok: `${sponsorBlock.segments.length} SponsorBlock segment(s) applied`,
+      none: 'SponsorBlock has no segments for this video; transcript is unmodified',
+      unavailable: 'SponsorBlock could not be reached; transcript is unmodified'
+    }[sponsorBlock.status];
 
     return json({
       videoId,
-      language: lang || 'en',
-      originalSegmentCount: segments.length,
-      cleanSegmentCount: cleanSegments.length,
-      removedSegmentCount: segments.length - cleanSegments.length,
+      ...languageInfo(transcript),
+      sponsorBlock: sponsorBlockStatus,
+      removedSegmentCount: transcript.segments.length - cleanSegments.length,
       removedCategories,
-      sponsorBlockSegments: sponsorSegments.length,
-      fullText: concatenateTranscript(cleanSegments)
+      ...renderTranscript(cleanSegments, options)
     });
   }));
 
   server.registerTool('get_most_replayed', {
-    description: 'Get the "most replayed" heatmap data for a YouTube video, showing which parts viewers rewatch most. Returns intensity scores and top peaks with timestamps. Only available on videos with enough views.',
-    inputSchema: { url: videoUrl },
+    description: 'Get the "most replayed" heatmap for a YouTube video: up to 5 distinct moments viewers rewatch most, as time ranges, plus the full heatmap. Only available on videos with enough views. No API key needed.',
+    inputSchema: {
+      url: videoUrl,
+      include_heatmap: z.boolean().optional().describe('Include all ~100 heatmap bins, not just the peaks (default: true)')
+    },
     annotations: readOnly
-  }, handle(async ({ url }) => {
+  }, handle(async ({ url, include_heatmap }) => {
     const videoId = requireVideoId(url);
     const data = await fetchMostReplayed(videoId);
 
     if (!data) {
-      return text('No heatmap data available for this video. YouTube only shows "most replayed" data on videos with enough views.');
+      return text('This video has no "most replayed" data. YouTube only shows it on videos with enough views.');
     }
 
-    return json({ videoId, totalSegments: data.heatmap.length, peaks: data.peaks, heatmap: data.heatmap });
+    return json({
+      videoId,
+      peaks: data.peaks,
+      firstBinIntensity: data.heatmap[0]?.intensity,
+      note: 'The first bin is excluded from peaks because every viewer starts there.',
+      ...(include_heatmap === false ? {} : { heatmap: data.heatmap })
+    });
   }));
 
   server.registerTool('search_videos', {
-    description: 'Search YouTube for videos, channels, or playlists with filters for upload date, duration, and sort order. Set include_stats to also get view/like/comment counts.',
+    description: 'Search YouTube for videos, channels, or playlists with filters for upload date, duration, and sort order. Costs 100 units from the search quota per page. Results have type and id; video results also have videoId, playlist results playlistId.',
     inputSchema: {
       query: z.string().min(1).describe('Search query'),
       max_results: maxResults(50, 10),
@@ -183,31 +283,40 @@ function registerTools(server: McpServer, client: YouTubeClient) {
       duration: z.enum(['short', 'medium', 'long']).optional().describe('Filter by duration: short (<4min), medium (4-20min), long (>20min). Only works with type "video".'),
       upload_date: z.enum(['hour', 'day', 'week', 'month', 'year']).optional().describe('Only include results uploaded within this period'),
       type: z.enum(['video', 'channel', 'playlist']).optional().describe('Result type (default: video)'),
-      include_stats: includeStats
+      include_stats: includeStats,
+      page_token: pageToken
     },
     annotations: readOnly
   }, handle(async (input) => {
-    let results = await client.searchVideos({
+    const page = await client.searchVideos({
       query: input.query,
       maxResults: input.max_results,
       order: input.order,
       duration: input.duration,
       uploadDate: input.upload_date,
-      type: input.type
+      type: input.type,
+      pageToken: input.page_token
     });
-    if (input.include_stats) results = await client.attachStats(results);
+    const { items, statsError } = input.include_stats ? await client.attachStats(page.items) : { items: page.items, statsError: undefined };
 
-    return json({ query: input.query, resultCount: results.length, results });
+    return json({
+      query: input.query,
+      resultCount: items.length,
+      totalResults: page.totalResults,
+      nextPageToken: page.nextPageToken,
+      ...(statsError ? { statsError } : {}),
+      results: items
+    });
   }));
 
   server.registerTool('get_video_metadata', {
-    description: 'Get detailed metadata for a YouTube video: title, description, channel, duration, view/like/comment counts, tags, category, thumbnails, AI/synthetic-media disclosure, and more.',
+    description: 'Get detailed metadata for a YouTube video: title, description, channel, duration, view/like/comment counts (null when hidden or disabled), tags, category, thumbnails, AI/synthetic-media disclosure, and more. Costs 1 API quota unit.',
     inputSchema: { url: videoUrl },
     annotations: readOnly
   }, handle(async ({ url }) => json(await client.getVideoMetadata(requireVideoId(url)))));
 
   server.registerTool('get_video_stats', {
-    description: 'Get view, like, and comment counts, duration, publish date, and engagement rate for up to 50 videos in a single cheap API call. Best for comparing several videos. Private or deleted videos are listed under notFound.',
+    description: 'Get view, like, and comment counts, duration, publish date, and engagement rate for up to 50 videos in one call. Costs 1 unit from the separate video-stats quota. Best for comparing several videos. Private or deleted videos are listed under notFound.',
     inputSchema: {
       urls: z.array(z.string().min(1)).min(1).max(50).describe('YouTube video URLs or video IDs (1-50)')
     },
@@ -235,54 +344,50 @@ function registerTools(server: McpServer, client: YouTubeClient) {
   }));
 
   server.registerTool('get_channel_info', {
-    description: 'Get YouTube channel information: title, description, subscriber/video/view counts, country, and thumbnail. Accepts channel URL, @handle, or channel ID.',
+    description: 'Get YouTube channel information: title, description, subscriber/video/view counts, country, and thumbnail. Accepts a channel URL, @handle, channel ID, or legacy /c/ or /user/ URL. Costs 1-2 API quota units.',
     inputSchema: { url: channelUrl },
     annotations: readOnly
-  }, handle(async ({ url }) => {
-    const parsed = parseYouTubeUrl(url);
-    let channelIdOrHandle: string;
-    if (parsed.channelId) channelIdOrHandle = parsed.channelId;
-    else if (parsed.handle) channelIdOrHandle = parsed.handle;
-    else if (url.startsWith('@') || url.startsWith('UC')) channelIdOrHandle = url;
-    else throw new Error('Could not extract channel identifier from the provided URL. Use a channel URL, @handle, or channel ID.');
-
-    return json(await client.getChannelInfo(channelIdOrHandle));
-  }));
+  }, handle(async ({ url }) => json(await client.getChannelInfo(channelRef(url)))));
 
   server.registerTool('get_playlist_items', {
-    description: 'Get the videos in a YouTube playlist with metadata. Returns playlist info and video list with titles, channels, and positions.',
+    description: 'Get the videos in a YouTube playlist, one page at a time (up to 50 per page; use page_token for more). Returns playlist info, total itemCount, and each video\'s position, title, channel, and publish date. Costs 2 API quota units per page.',
     inputSchema: {
       url: z.string().min(1).describe('YouTube playlist URL or playlist ID'),
-      max_results: maxResults(50, 25)
+      max_results: maxResults(50, 25),
+      page_token: pageToken
     },
     annotations: readOnly
-  }, handle(async ({ url, max_results }) => {
-    const playlistId = parseYouTubeUrl(url).playlistId || url.trim();
-    if (playlistId.length < 2 || playlistId.includes('/')) {
-      throw new Error('Could not extract playlist ID from the provided URL.');
-    }
-    return json(await client.getPlaylistItems(playlistId, max_results));
-  }));
+  }, handle(async ({ url, max_results, page_token }) =>
+    json(await client.getPlaylistItems(requirePlaylistId(url), max_results, page_token))));
 
   server.registerTool('get_channel_videos', {
-    description: 'Get recent videos from a YouTube channel. Supports sorting by date or view count. Set include_stats to also get view/like/comment counts.',
+    description: 'Get videos from a YouTube channel, newest first (about 2 quota units per page) or by view count (uses search: 100 units from the search quota). Use page_token for more.',
     inputSchema: {
       url: channelUrl,
       max_results: maxResults(50, 25),
-      order: z.enum(['date', 'viewCount']).optional().describe('Sort order (default: date)'),
-      include_stats: includeStats
+      order: z.enum(['date', 'viewCount']).optional().describe('Sort order (default: date). viewCount costs 100 search-quota units.'),
+      include_stats: includeStats,
+      page_token: pageToken
     },
     annotations: readOnly
-  }, handle(async ({ url, max_results, order, include_stats }) => {
-    const channelId = await resolveChannelId(client, url);
-    let videos = await client.getChannelVideos(channelId, max_results, order);
-    if (include_stats) videos = await client.attachStats(videos);
+  }, handle(async ({ url, max_results, order, include_stats, page_token }) => {
+    const channelId = await client.resolveChannelId(channelRef(url));
+    const page = await client.getChannelVideos(channelId, max_results, order, page_token);
+    const { items, statsError } = include_stats ? await client.attachStats(page.items) : { items: page.items, statsError: undefined };
 
-    return json({ channelId, videoCount: videos.length, videos });
+    return json({
+      channelId,
+      videoCount: items.length,
+      totalResults: page.totalResults,
+      nextPageToken: page.nextPageToken,
+      ...(statsError ? { statsError } : {}),
+      ...(items.length === 0 && !page_token ? { note: 'This channel has no public uploads.' } : {}),
+      videos: items
+    });
   }));
 
   server.registerTool('get_trending_videos', {
-    description: 'Get YouTube\'s "most popular" chart for a region and optional category. Note: since July 2025 YouTube has no general Trending page; this chart is built from the Trending Music, Movies, and Gaming charts, so it leans toward those categories.',
+    description: 'Get YouTube\'s "most popular" chart for a region and optional category. Note: since July 2025 YouTube has no general Trending page; this chart is built from the Trending Music, Movies, and Gaming charts, so it leans toward those categories. Costs 1-2 API quota units.',
     inputSchema: {
       region_code: z.string().length(2).optional().describe('ISO 3166-1 alpha-2 country code (default: "US")'),
       category_id: z.string().optional().describe('YouTube video category ID (e.g., "10" for Music, "20" for Gaming, "1" for Film & Animation)'),
@@ -296,38 +401,48 @@ function registerTools(server: McpServer, client: YouTubeClient) {
   }));
 
   server.registerTool('search_within_channel', {
-    description: 'Search for videos within a specific YouTube channel. Set include_stats to also get view/like/comment counts.',
+    description: 'Search for videos within a specific YouTube channel. Costs 100 units from the search quota per page (plus 1 to resolve a handle).',
     inputSchema: {
       url: channelUrl,
       query: z.string().min(1).describe('Search query'),
       max_results: maxResults(50, 10),
-      include_stats: includeStats
+      include_stats: includeStats,
+      page_token: pageToken
     },
     annotations: readOnly
-  }, handle(async ({ url, query, max_results, include_stats }) => {
-    const channelId = await resolveChannelId(client, url);
-    let results = await client.searchVideos({ query, channelId, maxResults: max_results });
-    if (include_stats) results = await client.attachStats(results);
+  }, handle(async ({ url, query, max_results, include_stats, page_token }) => {
+    const channelId = await client.resolveChannelId(channelRef(url));
+    const page = await client.searchVideos({ query, channelId, maxResults: max_results, pageToken: page_token });
+    const { items, statsError } = include_stats ? await client.attachStats(page.items) : { items: page.items, statsError: undefined };
 
-    return json({ channelId, query, resultCount: results.length, results });
+    return json({
+      channelId,
+      query,
+      resultCount: items.length,
+      totalResults: page.totalResults,
+      nextPageToken: page.nextPageToken,
+      ...(statsError ? { statsError } : {}),
+      results: items
+    });
   }));
 
   server.registerTool('get_video_comments', {
-    description: 'Fetch top-level comments from a YouTube video. Returns author, text, attached image (if any), like count, reply count, and publish date.',
+    description: 'Fetch top-level comments from a YouTube video, one page at a time (use page_token for more). Returns author, text, attached image (if any), like count, reply count, and publish date. Costs 1 API quota unit per page.',
     inputSchema: {
       url: videoUrl,
       max_results: maxResults(100, 20),
-      order: z.enum(['relevance', 'time']).optional().describe('Sort order (default: relevance)')
+      order: z.enum(['relevance', 'time']).optional().describe('Sort order (default: relevance)'),
+      page_token: pageToken
     },
     annotations: readOnly
-  }, handle(async ({ url, max_results, order }) => {
+  }, handle(async ({ url, max_results, order, page_token }) => {
     const videoId = requireVideoId(url);
-    const comments = await client.getVideoComments(videoId, max_results, order);
-    return json({ videoId, commentCount: comments.length, comments });
+    const page = await client.getVideoComments(videoId, max_results, order, page_token);
+    return json({ videoId, commentCount: page.items.length, nextPageToken: page.nextPageToken, comments: page.items });
   }));
 
   server.registerTool('calculate_engagement', {
-    description: 'Calculate engagement metrics for a YouTube video: like rate, comment rate, and overall engagement rate based on view count. For several videos at once, use get_video_stats.',
+    description: 'Calculate engagement metrics for a YouTube video: like rate, comment rate, and overall engagement rate based on view count. Rates are null when likes are hidden or comments are disabled. Costs 1 API quota unit. For several videos at once, use get_video_stats.',
     inputSchema: { url: videoUrl },
     annotations: readOnly
   }, handle(async ({ url }) => json(await client.calculateEngagement(requireVideoId(url)))));
@@ -342,11 +457,15 @@ async function main() {
     process.exit(1);
   }
 
+  const client = createYouTubeClient(config);
   const server = new McpServer({ name: 'youtube-mcp-server', version: VERSION });
-  registerTools(server, createYouTubeClient(config));
+  registerTools(server, client);
 
   await server.connect(new StdioServerTransport());
   console.error(`YouTube MCP Server v${VERSION} running`);
+  if (!client.hasApiKey) {
+    console.error('YOUTUBE_API_KEY is not set: only transcript, SponsorBlock, heatmap, and URL parsing tools will work.');
+  }
 
   const shutdown = async () => {
     console.error('Shutting down YouTube MCP Server...');

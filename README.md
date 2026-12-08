@@ -16,6 +16,8 @@ MCP server that brings YouTube to Claude Code — video transcripts, search, met
    - Click **Create Credentials** > **API key**
 5. Copy the key (you'll need it in Step 3)
 
+> **No key?** The server still runs without one: transcripts, transcript search, clean transcripts, most-replayed heatmaps, and URL parsing work without an API key.
+
 ### Step 2: Install Prerequisites
 
 - **Node.js 20+** - [Download here](https://nodejs.org/)
@@ -70,7 +72,7 @@ claude mcp add -s user youtube -e "YOUTUBE_API_KEY=YOUR_API_KEY" -- node "C:\ful
 claude mcp add -s user youtube -e "YOUTUBE_API_KEY=YOUR_API_KEY" '--' node "C:\full\path\to\dist\index.js"
 ```
 
-#### Alternative: Use the npm helper (if API key is set in environment)
+#### Alternative: Use the npm helper (registers with user scope; reads the API key from your environment)
 
 ```text
 export YOUTUBE_API_KEY=YOUR_API_KEY
@@ -93,31 +95,31 @@ You should see `youtube` listed with a Connected status.
 
 ## Features
 
-### Transcripts & Captions
-- **Get Transcript** (`get_transcript`) - Fetch full video transcripts with timestamps, supports multiple languages
-- **Search Transcript** (`search_transcript`) - Find where a keyword or phrase appears in a video with timestamps
+### Transcripts & Captions (no API key needed)
+- **Get Transcript** (`get_transcript`) - Timestamped transcript in any available language, paged for long videos
+- **Search Transcript** (`search_transcript`) - Find where a word or phrase is said, with timestamps and context
 - **Clean Transcript** (`get_clean_transcript`) - Transcript with sponsors, intros, outros, and filler removed via SponsorBlock
-- **Extract Chapters** (`extract_chapters`) - Parse chapter timestamps from video descriptions
+- **Most Replayed** (`get_most_replayed`) - The moments viewers rewatch most, from YouTube's heatmap
 
 ### Search & Discovery
-- **Search Videos** (`search_videos`) - Full YouTube search with filters for date, duration, type, and sort order, plus optional view/like counts
+- **Search Videos** (`search_videos`) - YouTube search with filters for date, duration, type, and sort order, plus optional view/like counts
 - **Search Within Channel** (`search_within_channel`) - Search for videos from a specific creator
 - **Get Trending Videos** (`get_trending_videos`) - YouTube's "most popular" chart by region and category
-- **Get Channel Videos** (`get_channel_videos`) - Recent uploads from a channel, sorted by date or views
+- **Get Channel Videos** (`get_channel_videos`) - A channel's uploads, newest first or by views
 
 ### Video & Channel Info
 - **Video Metadata** (`get_video_metadata`) - Title, description, duration, views, likes, tags, and more
+- **Extract Chapters** (`extract_chapters`) - Chapter list parsed from the video description
 - **Channel Info** (`get_channel_info`) - Subscriber count, video count, description, country
-- **Playlist Items** (`get_playlist_items`) - All videos in a playlist with positions and metadata
+- **Playlist Items** (`get_playlist_items`) - Videos in a playlist with positions and publish dates
 
 ### Analytics & Engagement
-- **Video Stats** (`get_video_stats`) - Views, likes, comments, and engagement for up to 50 videos in one cheap call
+- **Video Stats** (`get_video_stats`) - Views, likes, comments, and engagement for up to 50 videos in one call
 - **Calculate Engagement** (`calculate_engagement`) - Like rate, comment rate, and engagement rate from public stats
-- **Most Replayed** (`get_most_replayed`) - Heatmap data showing which parts viewers rewatch most
 - **Video Comments** (`get_video_comments`) - Top comments with like counts and reply counts
 
 ### Utilities
-- **Parse YouTube URL** (`parse_youtube_url`) - Extract video/channel/playlist IDs from any YouTube URL format
+- **Parse YouTube URL** (`parse_youtube_url`) - Extract video/channel/playlist IDs and timestamps from YouTube URLs
 
 ---
 
@@ -133,7 +135,7 @@ Once installed, use trigger phrases to invoke YouTube tools:
 | `youtube channel` | Channel Info | "get youtube channel info for @ThePrimeagen" |
 | `youtube playlist` | Playlist Items | "list the videos in this youtube playlist" |
 | `youtube comments` | Video Comments | "get youtube comments for this video" |
-| `youtube trending` | Trending Videos | "what's trending on youtube in the US?" |
+| `youtube trending` | Trending Videos | "what's popular on youtube in the US?" |
 | `youtube chapters` | Extract Chapters | "extract chapters from this youtube video" |
 | `youtube stats` | Video Stats | "compare the views on these 5 youtube videos" |
 | `youtube engagement` | Calculate Engagement | "calculate youtube engagement for this video" |
@@ -150,74 +152,89 @@ Or ask naturally:
 - *"Get the comments on this video and summarize the sentiment"*
 - *"Show me the chapters for this tutorial"*
 - *"Get a clean transcript without the sponsor reads"*
-- *"What's trending on YouTube in gaming right now?"*
+- *"What's popular on YouTube in gaming right now?"*
 
 ---
 
 ## Tool Reference
 
+List tools return one page at a time. When a response includes `nextPageToken`, pass it back as `page_token` to get the next page.
+
 ### parse_youtube_url
 
-Parse any YouTube URL format and extract identifiers. No API key needed.
+Parse a YouTube URL and extract identifiers. No API key needed.
 
 **Parameters:**
-- `url` (string, required) - Any YouTube URL or video ID
+- `url` (string, required) - Any YouTube URL or ID
 
-**Supported formats:** `youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `/playlist?list=`, `/channel/`, `/@handle`, `/c/`, `/user/`, bare video IDs
+**Supported formats:** `youtube.com/watch?v=`, `youtu.be/`, `/shorts/`, `/live/`, `/embed/`, `/v/`, `/playlist?list=`, `/channel/`, `/@handle`, `/c/`, `/user/`, `m.youtube.com`, `music.youtube.com`, URLs without `https://`, and bare video, channel, and playlist IDs and @handles. Timestamps are read from `t=`, `start=`, and `#t=`.
 
 ### get_transcript
 
-Fetch the full transcript/captions of a YouTube video. No API key needed.
+Fetch a video's transcript as `[m:ss] text` lines. No API key needed.
 
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
-- `lang` (string, optional) - Language code for captions (default: `"en"`)
+- `lang` (string, optional) - Caption language code, e.g. `"de"` or `"pt-BR"`. `"de"` also matches `"de-DE"`, and human-made captions are preferred over auto-generated ones. Default: English if available, otherwise the video's main caption track. If the language isn't available, the error lists the ones that are.
+- `timestamps` (boolean, optional) - Prefix lines with `[m:ss]` (default: `true`); `false` returns flowing text
+- `start_seconds` / `end_seconds` (number, optional) - Only return captions in this time range
+- `max_chars` (number, optional) - Maximum characters per response (default: `40000`, roughly 10k tokens)
+- `offset` (number, optional) - Continue a long transcript: pass `nextOffset` from the previous response
+
+**Returns:** The transcript text, the language used, whether it is auto-generated, the available languages, and `nextOffset` if the transcript was cut off.
 
 ### search_transcript
 
-Search within a video's transcript for a keyword or phrase.
+Search a video's transcript for a word or phrase. Matching is case-insensitive and works across line breaks. No API key needed.
 
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
-- `query` (string, required) - Keyword or phrase to search for
-- `lang` (string, optional) - Language code for captions (default: `"en"`)
-
-### extract_chapters
-
-Extract chapter timestamps from a video's description.
-
-**Parameters:**
-- `url` (string, required) - YouTube video URL or video ID
+- `query` (string, required) - Word or phrase to search for
+- `lang` (string, optional) - Caption language code (see `get_transcript`)
+- `max_matches` (number, optional) - Maximum results, 1-200 (default: `30`)
 
 ### get_clean_transcript
 
-Fetch transcript with sponsor reads, intros, outros, and filler removed via SponsorBlock.
+Fetch a transcript with sponsor reads, intros, outros, self-promotion, and filler removed via SponsorBlock. No API key needed.
 
-**Parameters:**
-- `url` (string, required) - YouTube video URL or video ID
-- `lang` (string, optional) - Language code for captions (default: `"en"`)
+**Parameters:** Same as `get_transcript`.
+
+**Returns:** The cleaned transcript, which categories were removed, and whether SponsorBlock had data for the video.
 
 ### get_most_replayed
 
-Get the "most replayed" heatmap data showing which parts viewers rewatch most.
+Get the moments viewers rewatch most. No API key needed.
+
+**Parameters:**
+- `url` (string, required) - YouTube video URL or video ID
+- `include_heatmap` (boolean, optional) - Include all ~100 heatmap bins, not just the peaks (default: `true`)
+
+**Returns:** Up to 5 distinct peaks as time ranges. The first bin is left out of the peaks because every viewer starts there.
+
+> **Note:** YouTube only shows heatmap data on videos with enough views.
+
+### extract_chapters
+
+Extract chapters from a video's description using YouTube's own rules: the list starts at `0:00`, has at least 3 chapters, and times increase.
 
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
 
-> **Note:** Requires approximately 50K+ views to have heatmap data available.
-
 ### search_videos
 
-Search YouTube with full filter support.
+Search YouTube.
 
 **Parameters:**
 - `query` (string, required) - Search query
-- `max_results` (number, optional) - Number of results, 1-50 (default: `10`)
+- `max_results` (number, optional) - Results per page, 1-50 (default: `10`)
 - `order` (string, optional) - `"relevance"`, `"date"`, `"viewCount"`, `"rating"` (default: `"relevance"`)
 - `duration` (string, optional) - `"short"` (<4min), `"medium"` (4-20min), `"long"` (>20min). Only with `type: "video"`
 - `upload_date` (string, optional) - `"hour"`, `"day"`, `"week"`, `"month"`, `"year"`
 - `type` (string, optional) - `"video"`, `"channel"`, `"playlist"` (default: `"video"`)
 - `include_stats` (boolean, optional) - Add view/like/comment counts and duration to each video result (default: `false`)
+- `page_token` (string, optional) - `nextPageToken` from a previous response
+
+**Returns:** Each result has `type` and `id`. Video results also have `videoId`; playlist results have `playlistId`.
 
 ### get_video_metadata
 
@@ -226,7 +243,7 @@ Get detailed metadata for a YouTube video.
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
 
-**Returns:** Title, description, channel, duration, view/like/comment counts, tags, category, thumbnails (highest resolution available), live status, AI/synthetic-media disclosure, and more.
+**Returns:** Title, description, channel, duration, view/like/comment counts, tags, category, thumbnails (highest resolution available), live status, AI/synthetic-media disclosure, and more. Hidden like counts and disabled comments are `null` (with `likesHidden` / `commentsDisabled` flags), not `0`.
 
 ### get_video_stats
 
@@ -235,34 +252,40 @@ Get statistics for many videos at once using `videos:batchGetStats`.
 **Parameters:**
 - `urls` (string[], required) - 1-50 YouTube video URLs or video IDs
 
-**Returns:** For each public video: view/like/comment counts, duration, publish date, and engagement rate. Private, deleted, or invalid videos are listed under `notFound`.
+**Returns:** For each public video: view/like/comment counts, duration, publish date, and engagement rate. Private, deleted, or unknown videos are listed under `notFound`, and inputs that aren't video URLs under `invalidUrls`.
 
 ### get_channel_info
 
 Get YouTube channel information.
 
 **Parameters:**
-- `url` (string, required) - YouTube channel URL, @handle, or channel ID
+- `url` (string, required) - Channel URL, @handle, channel ID, or a legacy `/c/` or `/user/` URL
 
 **Returns:** Title, description, subscriber/video/view counts, country, custom URL, and thumbnail. If the channel hides its subscriber count, `subscriberCount` is `null` and `subscriberCountHidden` is `true`.
 
+> **Note:** Legacy `/c/` names usually match the channel's @handle or username, but not always. If one can't be resolved, use the channel's @handle or `/channel/UC...` URL.
+
 ### get_playlist_items
 
-Get all videos in a YouTube playlist.
+Get the videos in a YouTube playlist, one page at a time.
 
 **Parameters:**
 - `url` (string, required) - YouTube playlist URL or playlist ID
-- `max_results` (number, optional) - Number of items, 1-50 (default: `25`)
+- `max_results` (number, optional) - Items per page, 1-50 (default: `25`)
+- `page_token` (string, optional) - `nextPageToken` from a previous response
+
+**Returns:** Playlist title and total `itemCount`, plus each video's position, title, channel, `publishedAt` (when the video was published), and `addedAt` (when it was added to the playlist).
 
 ### get_channel_videos
 
-Get recent videos from a YouTube channel.
+Get a channel's uploads.
 
 **Parameters:**
-- `url` (string, required) - YouTube channel URL, @handle, or channel ID
-- `max_results` (number, optional) - Number of videos, 1-50 (default: `25`)
-- `order` (string, optional) - `"date"`, `"viewCount"` (default: `"date"`)
+- `url` (string, required) - Channel URL, @handle, or channel ID
+- `max_results` (number, optional) - Videos per page, 1-50 (default: `25`)
+- `order` (string, optional) - `"date"` (newest first) or `"viewCount"` (default: `"date"`). `viewCount` uses search, which costs 100 units.
 - `include_stats` (boolean, optional) - Add view/like/comment counts and duration to each video (default: `false`)
+- `page_token` (string, optional) - `nextPageToken` from a previous response
 
 ### get_trending_videos
 
@@ -280,10 +303,11 @@ Get YouTube's "most popular" chart (`chart=mostPopular`).
 Search for videos within a specific YouTube channel.
 
 **Parameters:**
-- `url` (string, required) - YouTube channel URL, @handle, or channel ID
+- `url` (string, required) - Channel URL, @handle, or channel ID
 - `query` (string, required) - Search query
-- `max_results` (number, optional) - Number of results, 1-50 (default: `10`)
+- `max_results` (number, optional) - Results per page, 1-50 (default: `10`)
 - `include_stats` (boolean, optional) - Add view/like/comment counts and duration to each video (default: `false`)
+- `page_token` (string, optional) - `nextPageToken` from a previous response
 
 ### get_video_comments
 
@@ -291,8 +315,9 @@ Fetch top-level comments from a YouTube video. Comments with an attached image o
 
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
-- `max_results` (number, optional) - Number of comments, 1-100 (default: `20`)
+- `max_results` (number, optional) - Comments per page, 1-100 (default: `20`)
 - `order` (string, optional) - `"relevance"`, `"time"` (default: `"relevance"`)
+- `page_token` (string, optional) - `nextPageToken` from a previous response
 
 ### calculate_engagement
 
@@ -301,7 +326,7 @@ Calculate engagement metrics for a YouTube video.
 **Parameters:**
 - `url` (string, required) - YouTube video URL or video ID
 
-**Returns:** View count, like count, comment count, like rate, comment rate, and overall engagement rate.
+**Returns:** View, like, and comment counts, plus like rate, comment rate, and overall engagement rate. Rates are `null` when likes are hidden or comments are disabled, and a `note` explains what was left out.
 
 ---
 
@@ -315,7 +340,7 @@ This MCP server connects to Claude Code via stdio transport and provides 16 tool
 | `get_transcript` | YouTube caption tracks (InnerTube) | No |
 | `search_transcript` | YouTube caption tracks (InnerTube) | No |
 | `get_clean_transcript` | YouTube caption tracks + SponsorBlock API | No |
-| `get_most_replayed` | YouTube page (Innertube) | No |
+| `get_most_replayed` | YouTube watch page | No |
 | `extract_chapters` | YouTube Data API v3 | Yes |
 | `search_videos` | YouTube Data API v3 | Yes |
 | `get_video_metadata` | YouTube Data API v3 | Yes |
@@ -328,7 +353,9 @@ This MCP server connects to Claude Code via stdio transport and provides 16 tool
 | `get_video_comments` | YouTube Data API v3 | Yes |
 | `calculate_engagement` | YouTube Data API v3 | Yes |
 
-> **Note:** 5 tools work without an API key (transcripts, SponsorBlock, heatmaps, URL parsing). The remaining 11 require a YouTube Data API v3 key.
+> **Note:** The server starts without an API key. The 5 tools marked "No" work without one; the other 11 return an error asking for `YOUTUBE_API_KEY`.
+
+The transcript and heatmap tools use YouTube's unofficial internal endpoints rather than the Data API, so they can break if YouTube changes those endpoints.
 
 ---
 
@@ -338,28 +365,30 @@ This MCP server connects to Claude Code via stdio transport and provides 16 tool
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `YOUTUBE_API_KEY` | Yes | — | YouTube Data API v3 key |
-| `YOUTUBE_TIMEOUT` | No | `30000` | API timeout in ms |
+| `YOUTUBE_API_KEY` | No | — | YouTube Data API v3 key. Needed for 11 of the 16 tools. |
+| `YOUTUBE_TIMEOUT` | No | `30000` | Request timeout in milliseconds (whole number, at least `1000`) |
 
 ### YouTube API Quota
 
 Each API project gets a daily quota of **10,000 units**, reset at midnight Pacific time. Since June 2026 the quota is split into separate buckets, so running out in one doesn't block the others:
 
-- **search** (`search_videos`, `search_within_channel`, and `get_channel_videos` with `order: "viewCount"`)
-- **videos:batchGetStats** (`get_video_stats` and every `include_stats: true`): its own 10,000 calls/day
-- **everything else**
+- **search:** `search_videos`, `search_within_channel`, and `get_channel_videos` with `order: "viewCount"`
+- **video stats:** `get_video_stats` and every `include_stats: true`
+- **main:** everything else
 
-| Operation | Cost per call |
-|-----------|--------------|
-| `search` (search_videos, search_within_channel) | 100 units |
-| `videos:batchGetStats` (get_video_stats, include_stats) | 1 unit (separate bucket) |
-| `videos.list` (get_video_metadata, get_trending, calculate_engagement) | 1 unit |
-| `channels.list` (get_channel_info, get_channel_videos) | 1 unit |
-| `playlists.list` (get_playlist_items) | 1 unit |
-| `playlistItems.list` (get_playlist_items, get_channel_videos) | 1 unit |
-| `commentThreads.list` (get_video_comments) | 1 unit |
+| Tool | Cost per call |
+|------|--------------|
+| `search_videos`, `search_within_channel` | 100 units (search quota) |
+| `get_channel_videos` with `order: "viewCount"` | 100 units (search quota), +1 to resolve a handle |
+| `get_video_stats`, `include_stats` | 1 unit (video-stats quota) |
+| `get_channel_videos` with `order: "date"` | about 2 units, +1 to resolve a handle |
+| `get_playlist_items` | 2 units per page |
+| `get_video_metadata`, `extract_chapters`, `calculate_engagement` | 1 unit |
+| `get_channel_info` | 1 unit (up to 2 for legacy `/c/` URLs) |
+| `get_video_comments` | 1 unit per page |
+| `get_trending_videos` | 1-2 units |
 
-> **Tip:** Search operations are the most expensive. Use `get_channel_videos` (1 unit) instead of `search_within_channel` (100 units) when you just need recent uploads.
+> **Tip:** Search is the most expensive. Use `get_channel_videos` with the default date order (about 2 units) instead of `search_within_channel` (100 units) when you just need recent uploads.
 
 ---
 
@@ -387,41 +416,43 @@ If not listed, follow Step 3 to install it.
 
 ### Server Won't Start
 
-1. **Verify your API key** is valid at [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+A missing or wrong API key doesn't stop the server from starting; API tools report key problems when you call them. If the server won't start:
 
-2. **Check the YouTube Data API is enabled**:
-   - Go to [API Library](https://console.cloud.google.com/apis/library/youtube.googleapis.com)
-   - It should say "Enabled"
-
-3. **Check Node.js version** (needs 18+):
+1. **Check Node.js version** (needs 20+):
    ```text
    node --version
    ```
 
-4. **Ensure the server was built** — if `dist/index.js` is missing, run `npm install` again
+2. **Ensure the server was built**: if `dist/index.js` is missing, run `npm install` again
+
+3. **Check `YOUTUBE_TIMEOUT`**: if set, it must be a whole number of milliseconds, at least `1000`
+
+### API Key Errors
+
+If API tools say the key is invalid or the API is not enabled:
+- Verify the key at [Google Cloud Console](https://console.cloud.google.com/apis/credentials)
+- Make sure the **YouTube Data API v3** is enabled in the [API Library](https://console.cloud.google.com/apis/library/youtube.googleapis.com) for the key's project
 
 ### Connection Errors
 
-1. **Check that `dist/index.js` exists** — if not, run `npm install`
+1. **Check that `dist/index.js` exists**: if not, run `npm install`
 2. **Verify the path is absolute** in your `claude mcp add` command
 3. **Restart Claude Code** after any configuration changes
 
 ### Quota Exceeded
 
-If you see "quotaExceeded" errors:
-- Wait until midnight Pacific Time (quota resets daily)
+The error message says which quota ran out and which tools still work. Otherwise:
+- Wait until midnight Pacific time (quotas reset daily)
 - Use a different API key
 - Prefer low-cost tools (`get_video_metadata` at 1 unit) over search tools (100 units)
 
 ### Transcript Not Available
 
-Some videos have transcripts disabled. The `get_transcript` tool will return a clear error message. Try:
-- A different language code (e.g., `lang: "es"`)
-- Auto-generated captions may be available even if manual ones aren't
+The error message explains why: the video is unavailable, private, or age-restricted, it has no captions, or the requested language isn't available (the error lists the languages that are). If YouTube is rate-limiting your IP, wait a few minutes and try again.
 
 ### Timeout Errors
 
-Increase `YOUTUBE_TIMEOUT` environment variable for slow connections:
+Increase the `YOUTUBE_TIMEOUT` environment variable for slow connections:
 ```text
 claude mcp add -s user youtube -e YOUTUBE_API_KEY=YOUR_KEY -e YOUTUBE_TIMEOUT=60000 -- node /path/to/dist/index.js
 ```
